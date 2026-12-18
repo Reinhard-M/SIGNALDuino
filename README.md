@@ -14,10 +14,12 @@ Compile it or use the and have fun.
 
 ### Fork Reinhard-M: 4.2.3-wMBusFix
 
-Dieser Zweig (`dev-r423_cc1101`) entspricht Ralf9s 4.2.3 mit zwei Ergänzungen:
+Dieser Zweig (`dev-r423_cc1101`) entspricht Ralf9s 4.2.3 mit folgenden Ergänzungen:
 
 - **wM-Bus-Fix** in `mbus.h`: Der Empfänger wird nicht mehr neu gestartet, solange ein Paket läuft. Vorher gingen dadurch je Stick 30–50 % der Telegramme ohne Meldung verloren.
 - **Befehl `B`**: `BR` startet den Stick neu, `BS` springt in den STM32-ROM-Bootloader am Debug-Port (USART1). So kann ein Stick hinter einer seriellen Bridge per `stm32flash` aktualisiert werden.
+- **Schutz der Bänke vor Störzeichen**: Die Rücksetzbefehle werden nur noch in exakt dieser Form angenommen: `e0` bis `e9` (Bank auf Werkseinstellung) und `eC` (gesamte Konfiguration). Ein `e` ohne Bank-Nummer oder mit weiteren Zeichen wird mit `e ignored, use e<0-9>` abgelehnt. Hintergrund: Am LAN156 wurde Bank 1 zweimal (11/2026 und 18.12.2026) kurz nach Neustarts der Tasmota-Bridge auf Werkseinstellung zurückgesetzt, ohne dass ein solcher Befehl gesendet worden war.
+- **wM-Bus-Diagnose**: Zu jedem Telegramm die Frequenzablage `F=`, verworfene Pakete als `MNE`-Zeile; Rausch-Syncs unter −85 dBm werden nicht gemeldet.
 
 Bei jedem Push auf diesen Zweig baut GitHub Actions die Firmware und legt ein Release `v4.2.3-wMBusFix-<Nummer>` an:
 
