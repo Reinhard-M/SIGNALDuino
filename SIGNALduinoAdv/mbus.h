@@ -68,7 +68,9 @@ typedef struct RXinfoDescr {
     uint8 framemode;            // C-mode or T-mode frame
     uint8 frametype;            // Frame type A or B when in C-mode
     uint8 state;
+    uint8 freqest;              // FREQEST (Frequenzablage) beim Paketbeginn, fuer Diagnose
 } RXinfoDescr;
+
 
 
 #define TX_FIFO_THRESHOLD       0x07
@@ -109,6 +111,35 @@ typedef struct TXinfoDescr {
 uint8_t mbus_mode = WMBUS_NONE;
 RXinfoDescr RXinfo;
 TXinfoDescr TXinfo;
+
+// Diagnose (Reinhard-M): Frequenzablage je Telegramm und Meldung verworfener Pakete
+// - gueltige Telegramme: zusaetzliches Feld ";F=xx;" (FREQEST, Zweierkomplement, 1 LSB = 26 MHz/2^14 = 1,587 kHz)
+// - verworfene Pakete:   eigene Zeile "MNE;E=<Grund>;L=<erwartete Laenge>;F=xx;R=xx;Q=xx;"
+//   Grund: 1 = 3-aus-6-Fehler im Laengenbyte, 2 = C-Mode-Rahmen ungueltig, 3 = Paket zu lang fuer Puffer,
+//          4 = Dekodier-/CRC-Fehler im Paket (dann zusaetzlich S=<rxStatus>), 5 = Zeitueberschreitung (>100 ms)
+#define CC1101_FREQEST_REG 0x32
+#define CC1101_LQI_REG     0x33
+
+static void mbus_report_error(uint8_t grund, uint16_t status) {
+    MSG_PRINT(MSG_START);
+    MSG_PRINT(F("MNE;E="));
+    MSG_PRINT(grund);
+    if (grund == 4) {
+        MSG_PRINT(F(";S="));
+        MSG_PRINT(status);
+    }
+    MSG_PRINT(F(";L="));
+    MSG_PRINT(RXinfo.length);
+    MSG_PRINT(F(";F="));
+    cc1101::printHex2(RXinfo.freqest);
+    MSG_PRINT(F(";R="));
+    cc1101::printHex2(cc1101::getRSSI());
+    MSG_PRINT(F(";Q="));
+    cc1101::printHex2(cc1101::readReg(CC1101_LQI_REG, CC1101_STATUS));
+    MSG_PRINT(F(";"));
+    MSG_PRINT(MSG_END);
+    MSG_PRINT("\n");
+}
 
 
 void mbus_init(uint8_t ccN) {
@@ -242,6 +273,8 @@ void mbus_task(uint16_t Boffs_ccN) {
             if (isHigh(pinReceive[radionr])) {
                 RXinfo.state = 2;
                 RXinfo.startMillis = millis();
+                // Frequenzablage dieses Pakets merken (FOC hat sich waehrend Praeambel/Sync eingestellt)
+                RXinfo.freqest = cc1101::readReg(CC1101_FREQEST_REG, CC1101_STATUS);
                 if (FSKdebug) {
                     MSG_PRINTLN(F("mbSyn"));
                 }
@@ -279,6 +312,7 @@ void mbus_task(uint16_t Boffs_ccN) {
                             RXinfo.lengthField = RXinfo.pByteIndex[2];
 
                             if (RXinfo.lengthField < 9) {
+                                mbus_report_error(2, 0);
                                 RXinfo.state = 0;
                                 return;
                             }
@@ -292,6 +326,7 @@ void mbus_task(uint16_t Boffs_ccN) {
                             RXinfo.lengthField = RXinfo.pByteIndex[2];
 
                             if (RXinfo.lengthField < 12 || RXinfo.lengthField == 128) {
+                                mbus_report_error(2, 0);
                                 RXinfo.state = 0;
                                 return;
                             }
@@ -300,6 +335,7 @@ void mbus_task(uint16_t Boffs_ccN) {
                             RXinfo.length = 2 + 1 + RXinfo.lengthField;
                         } else {
                             // Unknown type, reset.
+                            mbus_report_error(2, 0);
                             RXinfo.state = 0;
                             return;
                         }
@@ -307,6 +343,7 @@ void mbus_task(uint16_t Boffs_ccN) {
                     // Possible improvment: Check the return value from the deocding function,
                     // and abort RX if coding error.
                     } else if (decode3outof6(RXinfo.pByteIndex, bytesDecoded, 0) != DECODING_3OUTOF6_OK) {
+                        mbus_report_error(1, 0);
                         RXinfo.state = 0;
                         return;
                     } else {
@@ -319,6 +356,7 @@ void mbus_task(uint16_t Boffs_ccN) {
 
                 // check if incoming data will fit into buffer
                 if (RXinfo.length > sizeof(MBbytes)) {
+                    mbus_report_error(3, 0);
                     RXinfo.state = 0;
                     return;
                 }
@@ -448,9 +486,13 @@ void mbus_task(uint16_t Boffs_ccN) {
             cc1101::printHex2(rssi);
             MSG_PRINT(F(";N="));
             MSG_PRINT(tools::EEread(Boffs_ccN));
+            MSG_PRINT(F(";F="));
+            cc1101::printHex2(RXinfo.freqest);
             MSG_PRINT(F(";"));
             MSG_PRINT(MSG_END);
             MSG_PRINT("\n");
+        } else {
+            mbus_report_error(4, rxStatus);
         }
         RXinfo.state = 0;
         return;
@@ -469,6 +511,7 @@ void mbus_task(uint16_t Boffs_ccN) {
         if (FSKdebug) {
             MSG_PRINTLN(F("mbTimeout"));
         }
+        mbus_report_error(5, 0);
         mbus_on( TRUE );   // haengender Empfang: Neustart erzwingen
         return;
     }
