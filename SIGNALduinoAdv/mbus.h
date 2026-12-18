@@ -115,12 +115,19 @@ TXinfoDescr TXinfo;
 // Diagnose (Reinhard-M): Frequenzablage je Telegramm und Meldung verworfener Pakete
 // - gueltige Telegramme: zusaetzliches Feld ";F=xx;" (FREQEST, Zweierkomplement, 1 LSB = 26 MHz/2^14 = 1,587 kHz)
 // - verworfene Pakete:   eigene Zeile "MNE;E=<Grund>;L=<erwartete Laenge>;F=xx;R=xx;Q=xx;"
-//   Grund: 1 = 3-aus-6-Fehler im Laengenbyte, 2 = C-Mode-Rahmen ungueltig, 3 = Paket zu lang fuer Puffer,
+//   Grund: 1 = 3-aus-6-Fehler im Laengenbyte, 2 = C-Mode-Rahmen ungueltig (1 und 2 nur bei Pegel > -85 dBm),
+//          3 = Paket zu lang fuer Puffer,
 //          4 = Dekodier-/CRC-Fehler im Paket (dann zusaetzlich S=<rxStatus>), 5 = Zeitueberschreitung (>100 ms)
 #define CC1101_FREQEST_REG 0x32
 #define CC1101_LQI_REG     0x33
 
 static void mbus_report_error(uint8_t grund, uint16_t status) {
+    uint8_t rssi = cc1101::getRSSI();
+    // Fehler im Laengenbyte bzw. ungueltige Rahmen (Grund 1/2) entstehen meist durch Rauschen, das zufaellig
+    // das Sync-Wort trifft (rund einmal pro Sekunde). Nur melden, wenn ein echtes Signal anliegt (> -85 dBm).
+    if (grund <= 2 && (int8_t)rssi <= -22) {
+        return;
+    }
     MSG_PRINT(MSG_START);
     MSG_PRINT(F("MNE;E="));
     MSG_PRINT(grund);
@@ -133,7 +140,7 @@ static void mbus_report_error(uint8_t grund, uint16_t status) {
     MSG_PRINT(F(";F="));
     cc1101::printHex2(RXinfo.freqest);
     MSG_PRINT(F(";R="));
-    cc1101::printHex2(cc1101::getRSSI());
+    cc1101::printHex2(rssi);
     MSG_PRINT(F(";Q="));
     cc1101::printHex2(cc1101::readReg(CC1101_LQI_REG, CC1101_STATUS));
     MSG_PRINT(F(";"));

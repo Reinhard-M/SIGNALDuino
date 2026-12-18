@@ -2958,6 +2958,11 @@ void cmd_configFactoryReset()	// eC - initEEPROMconfig
 {
 	uint8_t statRadio;
 	
+	if (cmdstring.length() != 2) {	// Schutz vor Stoerdaten: nur exakt "eC" annehmen
+		MSG_PRINTLN(F("eC ignored, use eC only"));
+		return;
+	}
+	
 	initEEPROMconfig();
 	callGetFunctions();
 	radionr = defSelRadio;
@@ -2990,6 +2995,12 @@ void cmd_configFactoryReset()	// eC - initEEPROMconfig
 //--------------------------------------------------------------------------------
 void cmd_ccFactoryReset()	// e<0-9>
 {
+         // Schutz vor Stoerdaten (z.B. Bootausgabe einer seriellen Bridge): als Befehl
+         // nur exakt "e<0-9>" annehmen. "e" ohne Bank-Nummer oder mit Zusatzzeichen wird ignoriert.
+         if (cmdstring.charAt(0) == 'e' && (cmdstring.length() != 2 || !isDigit(cmdstring.charAt(1)))) {
+            MSG_PRINTLN(F("e ignored, use e<0-9>"));
+            return;
+         }
          if (cmdstring.charAt(0) == 'e' && isDigit(cmdstring.charAt(1))) {
             cmd_bank();
          }
