@@ -43,6 +43,8 @@ jobs:
           pip install --upgrade platformio
 
       - name: Projekt kompilieren
+        env:
+          BUILD_NR: ${{ github.run_number }}   # landet im Dateinamen (extra_script.py)
         run: pio run -e ${{ matrix.env }}
 
       - name: Fertige Firmware speichern
