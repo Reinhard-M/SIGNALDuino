@@ -127,7 +127,7 @@ TXinfoDescr TXinfo;
 #define CC1101_LQI_REG     0x33
 #define CC1101_RXBYTES_REG 0x3B
 
-static uint32_t mbLastCallUs = 0;   // Zeitpunkt des letzten mbus_task-Aufrufs
+static uint32_t mbLastCallUs = 0;   // Zeitpunkt des letzten mbus_task-Aufrufs (STM32: CPU-Takte, sonst us)
 static uint32_t mbMaxGapUs = 0;     // laengste Pause zwischen zwei Aufrufen seit der letzten Meldung
 static uint16_t mbMissNoise = 0;    // Grund-6-Faelle ohne gueltiges Laengenbyte (Rauschen) seit der letzten Meldung
 
@@ -299,11 +299,25 @@ void mbus_task(uint16_t Boffs_ccN) {
         return;
 
     {   // Diagnose: Pausen zwischen den Aufrufen messen
-        uint32_t jetztUs = micros();
-        if (mbLastCallUs != 0 && (uint32_t)(jetztUs - mbLastCallUs) > mbMaxGapUs) {
-            mbMaxGapUs = jetztUs - mbLastCallUs;
+        // STM32: Taktzaehler DWT->CYCCNT, weil micros() im STM32-Core gelegentlich um ~1 ms zurueckspringt
+        // (gemessen 20.12.2026: G=4294966343). Differenz in Takten ist ueberlaufsicher bis ~59 s.
+       #if defined(ARDUINO_ARCH_STM32)
+        static bool dwtAn = false;
+        if (!dwtAn) {
+            CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+            DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+            dwtAn = true;
         }
-        mbLastCallUs = jetztUs;
+        uint32_t jetzt = DWT->CYCCNT;
+        uint32_t gapUs = (uint32_t)(jetzt - mbLastCallUs) / (SystemCoreClock / 1000000);
+       #else
+        uint32_t jetzt = micros();
+        uint32_t gapUs = (uint32_t)(jetzt - mbLastCallUs);
+       #endif
+        if (mbLastCallUs != 0 && gapUs < 10000000UL && gapUs > mbMaxGapUs) {   // > 10 s: Messfehler/Stillstand, ignorieren
+            mbMaxGapUs = gapUs;
+        }
+        mbLastCallUs = jetzt;
     }
 
     switch (RXinfo.state) {
