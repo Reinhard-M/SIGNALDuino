@@ -12,5 +12,8 @@ build_name = env['PIOENV']
 import os
 build_nr = os.environ.get("BUILD_NR", "").strip()
 build_version = "423wMBusFix" + ("-B" + build_nr if build_nr else "") + "_" + date
+# Buildnummer auch in die Versionsmeldung (Befehl V): "V 4.2.3-wMBusFix-B26 SIGNALduinoAdv ..."
+if build_nr:
+    env.Append(CPPDEFINES=[("BUILD_NR_STR", '\\"-B%s\\"' % build_nr)])
 
 env.Replace(PROGNAME="%s" % build_name + "_" + "%s" % build_version)

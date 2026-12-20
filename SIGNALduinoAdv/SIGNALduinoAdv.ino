@@ -40,7 +40,11 @@
 #include <Arduino.h>
 
 #define PROGNAME               " SIGNALduinoAdv "
-#define PROGVERS               "4.2.3-wMBusFix"
+// Buildnummer (GitHub-Laufnummer) kommt aus extra_script.py als BUILD_NR_STR, z. B. "-B26"; lokal leer
+#ifndef BUILD_NR_STR
+  #define BUILD_NR_STR ""
+#endif
+#define PROGVERS               "4.2.3-wMBusFix" BUILD_NR_STR
 #define VERSION_1               0x41
 #define VERSION_2               0x2d
 
