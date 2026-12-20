@@ -122,6 +122,7 @@ TXinfoDescr TXinfo;
 //              Gemeldet nur, wenn die ersten Bytes im FIFO ein gueltiges Laengenbyte ergeben; dazu M=<MARCSTATE>
 //              und X=<Anzahl solcher Faelle ohne gueltiges Laengenbyte seit der letzten Meldung>.
 //          7 = Paket in Zustand 3 abgebrochen (bisher ohne Meldung verworfen), dazu B=<restliche Bytes>
+//              (seit dem Fix fuer L = 33, 64, 95, ... nicht mehr erreichbar; bleibt als Absicherung)
 // Zusaetzlich in MN- und MNE-Zeilen: G=<laengste Pause zwischen zwei mbus_task-Aufrufen in us seit der letzten Zeile>
 #define CC1101_FREQEST_REG 0x32
 #define CC1101_LQI_REG     0x33
@@ -460,6 +461,15 @@ void mbus_task(uint16_t Boffs_ccN) {
                 if (((RXinfo.bytesLeft) < (MAX_FIXED_LENGTH )) && (RXinfo.format == INFINITE)) {
                     cc1101::writeReg(CC1101_PKTCTRL0, FIXED_PACKET_LENGTH);
                     RXinfo.format = FIXED;
+                }
+
+                // Fix (Reinhard-M): Sind nur noch weniger als 32 Datenbytes offen, kann die FIFO-Schwelle (32) nur
+                // erreicht werden, weil am Paketende die 2 Statusbytes (RSSI, LQI) dazugekommen sind. Dann NICHT
+                // 31 Bytes lesen (das wuerde Statusbytes als Daten lesen und das Paket verwerfen), sondern den Rest
+                // samt Statusbytes vom Paketende-Zweig unten lesen lassen. Betraf bisher immer alle Pakete mit
+                // L = 33, 64, 95, 126, ... (L - 3 = 31*k + 30): sie gingen ohne Meldung verloren.
+                if (RXinfo.bytesLeft < RX_AVAILABLE_FIFO) {
+                    break;
                 }
 
                 // Read out the RX FIFO
