@@ -24,6 +24,8 @@ Dieser Zweig (`dev-r423_cc1101`) entspricht Ralf9s 4.2.3 mit folgenden Ergänzun
 
 Bei jedem Push auf diesen Zweig baut GitHub Actions die Firmware und legt ein Release `v4.2.3-wMBusFix-<Nummer>` an:
 
+Die Dateinamen enthalten die Buildnummer des Releases (`-B<Nummer>`) und das Datum (`JJMMTT`), z. B. `Maple_sduino_serial_423wMBusFix-B25_261220.bin` aus Release „Build 25“.
+
 | Datei | für |
 |---|---|
 | `Maple_sduino_USB_…bin` | Maple-SIGNALduino am USB (z. B. USB-Sduino) |
@@ -38,7 +40,7 @@ Erkennt der Stick nach dem Flashen kein Funkmodul (`V` zeigt `R: a-`, die Meldun
 Den Maple per USB an den PC anschließen. Das gilt auch für die serielle und die LAN-Variante, denn der Bootloader arbeitet immer über USB.
 
 ```
-dfu-util -w -d 1eaf:0003 -a 2 -D Maple_sduino_USB_423wMBusFix_261112.bin -R
+dfu-util -w -d 1eaf:0003 -a 2 -D Maple_sduino_USB_423wMBusFix-B25_261220.bin -R
 ```
 
 Danach die Reset-Taste am Maple drücken. `-w` wartet, bis der Bootloader erscheint (er ist nach einem Reset nur etwa 1,5 s aktiv). Nach `Download done.` startet der Stick mit der neuen Firmware.

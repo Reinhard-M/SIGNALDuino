@@ -43,6 +43,8 @@ jobs:
           pip install --upgrade platformio
 
       - name: Projekt kompilieren
+        env:
+          BUILD_NR: ${{ github.run_number }}   # landet im Dateinamen (extra_script.py)
         run: pio run -e ${{ matrix.env }}
 
       - name: Fertige Firmware speichern
@@ -56,6 +58,10 @@ jobs:
         run: |
           echo "### ${{ matrix.env }}" >> "$GITHUB_STEP_SUMMARY"
           ls -l .pio/build/${{ matrix.env }}/*.bin | awk '{print "- " $9 " (" $5 " Byte)"}' >> "$GITHUB_STEP_SUMMARY"
+          # Versionskennung, wie sie der Befehl V meldet (aus der fertigen .bin gelesen)
+          VERS=$(grep -a -o "4\.2\.3-wMBusFix[A-Za-z0-9-]*" .pio/build/${{ matrix.env }}/*.bin | head -1)
+          echo "Version in der Firmware: $VERS"
+          echo "- Version: $VERS" >> "$GITHUB_STEP_SUMMARY"
 
   release:
     if: github.ref == 'refs/heads/dev-r423_cc1101' || startsWith(github.ref, 'refs/tags/v')
