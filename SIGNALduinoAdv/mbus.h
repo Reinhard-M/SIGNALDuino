@@ -118,8 +118,24 @@ TXinfoDescr TXinfo;
 //   Grund: 1 = 3-aus-6-Fehler im Laengenbyte, 2 = C-Mode-Rahmen ungueltig (1 und 2 nur bei Pegel > -85 dBm),
 //          3 = Paket zu lang fuer Puffer,
 //          4 = Dekodier-/CRC-Fehler im Paket (dann zusaetzlich S=<rxStatus>), 5 = Zeitueberschreitung (>100 ms)
+//          6 = Paket verpasst: der CC1101 hat RX verlassen, ohne dass der Sync bemerkt wurde (Schleife zu langsam?).
+//              Gemeldet nur, wenn die ersten Bytes im FIFO ein gueltiges Laengenbyte ergeben; dazu M=<MARCSTATE>
+//              und X=<Anzahl solcher Faelle ohne gueltiges Laengenbyte seit der letzten Meldung>.
+//          7 = Paket in Zustand 3 abgebrochen (bisher ohne Meldung verworfen), dazu B=<restliche Bytes>
+// Zusaetzlich in MN- und MNE-Zeilen: G=<laengste Pause zwischen zwei mbus_task-Aufrufen in us seit der letzten Zeile>
 #define CC1101_FREQEST_REG 0x32
 #define CC1101_LQI_REG     0x33
+#define CC1101_RXBYTES_REG 0x3B
+
+static uint32_t mbLastCallUs = 0;   // Zeitpunkt des letzten mbus_task-Aufrufs
+static uint32_t mbMaxGapUs = 0;     // laengste Pause zwischen zwei Aufrufen seit der letzten Meldung
+static uint16_t mbMissNoise = 0;    // Grund-6-Faelle ohne gueltiges Laengenbyte (Rauschen) seit der letzten Meldung
+
+static void mbus_print_gap() {
+    MSG_PRINT(F(";G="));
+    MSG_PRINT(mbMaxGapUs);
+    mbMaxGapUs = 0;
+}
 
 static void mbus_report_error(uint8_t grund, uint16_t status) {
     uint8_t rssi = cc1101::getRSSI();
@@ -134,6 +150,15 @@ static void mbus_report_error(uint8_t grund, uint16_t status) {
     if (grund == 4) {
         MSG_PRINT(F(";S="));
         MSG_PRINT(status);
+    } else if (grund == 6) {
+        MSG_PRINT(F(";M="));
+        cc1101::printHex2((uint8_t)status);
+        MSG_PRINT(F(";X="));
+        MSG_PRINT(mbMissNoise);
+        mbMissNoise = 0;
+    } else if (grund == 7) {
+        MSG_PRINT(F(";B="));
+        MSG_PRINT(status);
     }
     MSG_PRINT(F(";L="));
     MSG_PRINT(RXinfo.length);
@@ -143,6 +168,7 @@ static void mbus_report_error(uint8_t grund, uint16_t status) {
     cc1101::printHex2(rssi);
     MSG_PRINT(F(";Q="));
     cc1101::printHex2(cc1101::readReg(CC1101_LQI_REG, CC1101_STATUS));
+    mbus_print_gap();
     MSG_PRINT(F(";"));
     MSG_PRINT(MSG_END);
     MSG_PRINT("\n");
@@ -271,6 +297,14 @@ void mbus_task(uint16_t Boffs_ccN) {
 
     if (mbus_mode == WMBUS_NONE)
         return;
+
+    {   // Diagnose: Pausen zwischen den Aufrufen messen
+        uint32_t jetztUs = micros();
+        if (mbLastCallUs != 0 && (uint32_t)(jetztUs - mbLastCallUs) > mbMaxGapUs) {
+            mbMaxGapUs = jetztUs - mbLastCallUs;
+        }
+        mbLastCallUs = jetztUs;
+    }
 
     switch (RXinfo.state) {
         case 0:
@@ -427,6 +461,7 @@ void mbus_task(uint16_t Boffs_ccN) {
                 MSG_PRINT(" type=");
                 MSG_PRINTLN(RXinfo.frametype)*/
                 if (RXinfo.bytesLeft < (RX_AVAILABLE_FIFO - 1)) {
+                    mbus_report_error(7, RXinfo.bytesLeft);   // bisher ohne Meldung verworfen
                     RXinfo.state = 0;
                     return;
                 }
@@ -495,6 +530,7 @@ void mbus_task(uint16_t Boffs_ccN) {
             MSG_PRINT(tools::EEread(Boffs_ccN));
             MSG_PRINT(F(";F="));
             cc1101::printHex2(RXinfo.freqest);
+            mbus_print_gap();
             MSG_PRINT(F(";"));
             MSG_PRINT(MSG_END);
             MSG_PRINT("\n");
@@ -522,7 +558,31 @@ void mbus_task(uint16_t Boffs_ccN) {
         mbus_on( TRUE );   // haengender Empfang: Neustart erzwingen
         return;
     }
-    mbus_on( FALSE );
+    // Zustand 1 (warten auf Sync): Hat der CC1101 RX verlassen, obwohl kein Sync bemerkt wurde, ist ein Paket
+    // unbemerkt durchgelaufen (z. B. Schleife zu langsam, FIFO-Ueberlauf). Bisher wurde dann ohne Meldung neu
+    // gestartet. Jetzt: ergeben die ersten Bytes im FIFO ein gueltiges Laengenbyte, als Grund 6 melden.
+    uint8_t marc = cc1101::getMARCSTATE();
+    if (marc == MARCSTATE_RX)
+        return;
+    if (marc == MARCSTATE_IDLE || marc == MARCSTATE_RX_END || marc == MARCSTATE_RXFIFO_OVERFLOW) {
+        uint8_t anz = cc1101::readReg(CC1101_RXBYTES_REG, CC1101_STATUS) & 0x7F;
+        bool gemeldet = false;
+        if (anz >= 3 && RXinfo.mode != WMBUS_SMODE) {
+            uint8_t roh[3];
+            uint8_t dek[2];
+            cc1101::readRXFIFO(roh, 3, NULL, NULL);
+            if (decode3outof6(roh, dek, 0) == DECODING_3OUTOF6_OK) {
+                RXinfo.length = byteSize(0, 0, (packetSize(dek[0])));
+                RXinfo.freqest = cc1101::readReg(CC1101_FREQEST_REG, CC1101_STATUS);
+                mbus_report_error(6, marc);
+                gemeldet = true;
+            }
+        }
+        if (!gemeldet && mbMissNoise < 0xFFFF) {
+            mbMissNoise++;
+        }
+    }
+    mbus_on( TRUE );
 }
 
 

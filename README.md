@@ -20,6 +20,7 @@ Dieser Zweig (`dev-r423_cc1101`) entspricht Ralf9s 4.2.3 mit folgenden Ergänzun
 - **Befehl `B`**: `BR` startet den Stick neu, `BS` springt in den STM32-ROM-Bootloader am Debug-Port (USART1). So kann ein Stick hinter einer seriellen Bridge per `stm32flash` aktualisiert werden.
 - **Schutz der Bänke vor Störzeichen**: Die Rücksetzbefehle werden nur noch in exakt dieser Form angenommen: `e0` bis `e9` (Bank auf Werkseinstellung) und `eC` (gesamte Konfiguration). Ein `e` ohne Bank-Nummer oder mit weiteren Zeichen wird mit `e ignored, use e<0-9>` abgelehnt. Hintergrund: Am LAN156 wurde Bank 1 zweimal (11/2026 und 18.12.2026) kurz nach Neustarts der Tasmota-Bridge auf Werkseinstellung zurückgesetzt, ohne dass ein solcher Befehl gesendet worden war.
 - **wM-Bus-Diagnose**: Zu jedem Telegramm die Frequenzablage `F=`, verworfene Pakete als `MNE`-Zeile; Rausch-Syncs unter −85 dBm werden nicht gemeldet.
+- **Diagnose stiller Verluste**: Pakete, die bisher ohne jede Meldung verloren gingen, werden gemeldet: `MNE;E=6` (der CC1101 hat ein Paket empfangen, ohne dass die Firmware den Sync bemerkt hat; nur bei gültigem Längenbyte, dazu `M=` MARCSTATE und `X=` Zahl der Rauschfälle) und `MNE;E=7` (Abbruch beim Auslesen, `B=` restliche Bytes). `MN`- und `MNE`-Zeilen enthalten zusätzlich `G=`, die längste Pause der Hauptschleife zwischen zwei Abfragen des Funkmoduls in µs.
 
 Bei jedem Push auf diesen Zweig baut GitHub Actions die Firmware und legt ein Release `v4.2.3-wMBusFix-<Nummer>` an:
 
