@@ -124,6 +124,12 @@ TXinfoDescr TXinfo;
 //          7 = Paket in Zustand 3 abgebrochen (bisher ohne Meldung verworfen), dazu B=<restliche Bytes>
 //              (seit dem Fix fuer L = 33, 64, 95, ... nicht mehr erreichbar; bleibt als Absicherung)
 // Zusaetzlich in MN- und MNE-Zeilen: G=<laengste Pause zwischen zwei mbus_task-Aufrufen in us seit der letzten Zeile>
+//          8 = Traeger ohne Sync: Der CC1101 hat einen Traeger erkannt (PKTSTATUS.CS, Pegel ueber der Carrier-Sense-
+//              Schwelle), aber kein Sync-Wort, bevor der Traeger wieder verschwand. Gemeldet nur, wenn der hoechste Pegel
+//              waehrend des Traegers ueber -85 dBm lag. Dazu D=<Dauer in us zwischen der ersten und der ersten Abfrage
+//              ohne Traeger>, P=<Anzahl Abfragen mit Traeger>, R=<hoechster Pegel>, X=<Anzahl schwaecherer Faelle seit
+//              der letzten Meldung>. Abgefragt wird nur bei jedem mbus_task-Aufruf; Aufloesung daher etwa G.
+// In MN-Zeilen zusaetzlich C=<us vom ersten Bemerken des Traegers bis zum Sync>; C=0: Traeger erst mit dem Sync bemerkt.
 #define CC1101_FREQEST_REG 0x32
 #define CC1101_LQI_REG     0x33
 #define CC1101_RXBYTES_REG 0x3B
@@ -131,6 +137,29 @@ TXinfoDescr TXinfo;
 static uint32_t mbLastCallUs = 0;   // Zeitpunkt des letzten mbus_task-Aufrufs (STM32: CPU-Takte, sonst us)
 static uint32_t mbMaxGapUs = 0;     // laengste Pause zwischen zwei Aufrufen seit der letzten Meldung
 static uint16_t mbMissNoise = 0;    // Grund-6-Faelle ohne gueltiges Laengenbyte (Rauschen) seit der letzten Meldung
+#define CC1101_PKTSTATUS_REG 0x38
+#define PKTSTATUS_CS 0x40
+static bool     trAktiv = false;    // Traeger (CS) bei der letzten Abfrage gesehen, noch kein Sync
+static uint32_t trStart = 0;        // Zeitpunkt der ersten Abfrage mit Traeger (wie mbLastCallUs: STM32 Takte, sonst us)
+static int8_t   trMaxRssi = -128;   // hoechster Rohwert RSSI (vorzeichenbehaftet) waehrend des Traegers
+static uint16_t trAbfragen = 0;     // Anzahl Abfragen mit Traeger
+static uint32_t trSyncUs = 0;       // fuer die MN-Zeile: us vom ersten Bemerken des Traegers bis zum Sync
+static uint16_t trSchwach = 0;      // Grund-8-Faelle mit Pegel <= -85 dBm seit der letzten Meldung
+
+static uint32_t mbus_jetzt() {
+   #if defined(ARDUINO_ARCH_STM32)
+    return DWT->CYCCNT;
+   #else
+    return micros();
+   #endif
+}
+static uint32_t mbus_us(uint32_t von, uint32_t bis) {
+   #if defined(ARDUINO_ARCH_STM32)
+    return (uint32_t)(bis - von) / (SystemCoreClock / 1000000);
+   #else
+    return (uint32_t)(bis - von);
+   #endif
+}
 
 static void mbus_print_gap() {
     MSG_PRINT(F(";G="));
@@ -160,6 +189,16 @@ static void mbus_report_error(uint8_t grund, uint16_t status) {
     } else if (grund == 7) {
         MSG_PRINT(F(";B="));
         MSG_PRINT(status);
+    }
+    if (grund == 8) {
+        MSG_PRINT(F(";D="));
+        MSG_PRINT(mbus_us(trStart, mbus_jetzt()));
+        MSG_PRINT(F(";P="));
+        MSG_PRINT(trAbfragen);
+        MSG_PRINT(F(";X="));
+        MSG_PRINT(trSchwach);
+        trSchwach = 0;
+        rssi = (uint8_t)trMaxRssi;   // hoechster Pegel waehrend des Traegers statt des aktuellen
     }
     MSG_PRINT(F(";L="));
     MSG_PRINT(RXinfo.length);
@@ -254,6 +293,7 @@ static uint8_t mbus_on(uint8_t force) {
 
     // init RX here, each time we're idle
     RXinfo.state = 0;
+    trAktiv = false;   // Diagnose Grund 8: laufende Traegerbeobachtung verwerfen
 
    #ifdef ESP32
     cc1101::ccStrobe_SIDLE();
@@ -327,12 +367,39 @@ void mbus_task(uint16_t Boffs_ccN) {
             return;
         case 1:       // RX active, awaiting SYNC
             if (isHigh(pinReceive[radionr])) {
+                // Diagnose: Zeit vom ersten Bemerken des Traegers bis zum Sync (0 = Traeger erst jetzt bemerkt)
+                trSyncUs = trAktiv ? mbus_us(trStart, mbus_jetzt()) : 0;
+                trAktiv = false;
                 RXinfo.state = 2;
                 RXinfo.startMillis = millis();
                 // Frequenzablage dieses Pakets merken (FOC hat sich waehrend Praeambel/Sync eingestellt)
                 RXinfo.freqest = cc1101::readReg(CC1101_FREQEST_REG, CC1101_STATUS);
                 if (FSKdebug) {
                     MSG_PRINTLN(F("mbSyn"));
+                }
+            }
+            else {
+                // Diagnose Grund 8: Traeger (CS) ohne Sync beobachten. Nur Statusregister lesen, keine Aenderung am Ablauf.
+                uint8_t pst = cc1101::readReg(CC1101_PKTSTATUS_REG, CC1101_STATUS);
+                if (pst & PKTSTATUS_CS) {
+                    int8_t r = (int8_t)cc1101::getRSSI();
+                    if (!trAktiv) {
+                        trAktiv = true;
+                        trStart = mbus_jetzt();
+                        trMaxRssi = r;
+                        trAbfragen = 0;
+                    }
+                    if (r > trMaxRssi) trMaxRssi = r;
+                    if (trAbfragen < 0xFFFF) trAbfragen++;
+                } else if (trAktiv) {
+                    trAktiv = false;
+                    if (trMaxRssi > -22) {          // Rohwert > -22 entspricht > -85 dBm
+                        RXinfo.length = 0;
+                        RXinfo.freqest = cc1101::readReg(CC1101_FREQEST_REG, CC1101_STATUS);
+                        mbus_report_error(8, 0);
+                    } else if (trSchwach < 0xFFFF) {
+                        trSchwach++;
+                    }
                 }
             }
             break;
@@ -554,6 +621,8 @@ void mbus_task(uint16_t Boffs_ccN) {
             MSG_PRINT(tools::EEread(Boffs_ccN));
             MSG_PRINT(F(";F="));
             cc1101::printHex2(RXinfo.freqest);
+            MSG_PRINT(F(";C="));
+            MSG_PRINT(trSyncUs);
             mbus_print_gap();
             MSG_PRINT(F(";"));
             MSG_PRINT(MSG_END);
