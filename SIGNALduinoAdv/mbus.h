@@ -147,26 +147,27 @@ static uint32_t trSyncUs = 0;       // fuer die MN-Zeile: us vom ersten Bemerken
 static uint16_t trSchwach = 0;      // Grund-8-Faelle mit Pegel <= -85 dBm seit der letzten Meldung
 
 // Diagnose Ringpuffer (Reinhard-M, 24.12.2026): fortlaufende Aufzeichnung dessen, was mbus_task bei jedem Aufruf sieht.
-// Ein Eintrag wird geschrieben, wenn etwas los ist (Zustand != 1, MARCSTATE != RX, PKTSTATUS zeigt CS/PQT/Sync oder
-// Pegel > -92 dBm) und sonst als Lebenszeichen alle 250 ms. Je Eintrag (10 Byte):
-//   T  Zeit in us (laufend aufsummiert, laeuft nach ~71 min ueber), G laengste Pause zwischen zwei Aufrufen seit dem
-//   vorigen Eintrag in us (max. 65535), S PKTSTATUS (Bit6 CS, Bit5 PQT, Bit3 Sync gefunden, Bit2 GDO2, Bit0 GDO0),
-//   M MARCSTATE, R RSSI-Rohwert, Z RXinfo.state.
+// Aufeinanderfolgende Aufrufe mit gleichem Bild werden zu einem Eintrag zusammengefasst. Neuer Eintrag, sobald sich
+// RXinfo.state, MARCSTATE, PKTSTATUS Bit3 (Sync gefunden) / Bit2 (GDO2) oder die Pegelstufe aendert
+// (Stufe 0 bis -92 dBm, darueber je 4 dB eine Stufe), sonst als Lebenszeichen alle 250 ms.
+// (PKTSTATUS CS ist schon bei Rauschen von etwa -100 dBm fast immer gesetzt, gemessen 24.12.: taugt nicht als Merkmal.)
+// Je Eintrag: T Zeit in us beim ersten Aufruf (laufend aufsummiert, laeuft nach ~71 min ueber), G laengste Pause
+// zwischen zwei Aufrufen in us (max. 65535), S PKTSTATUS, M MARCSTATE, R hoechster RSSI-Rohwert, Z RXinfo.state,
+// N Anzahl Aufrufe (max. 65535).
 // Befehl "Y": Puffer einfrieren und ausgeben. Antwort "MY;T=<jetzt us>;N=<Eintraege>;", danach je mbus_task-Aufruf
-// eine Zeile "MY;I=<Index>;D=<4 Eintraege hex: TTTTTTTT GGGG SS MM RR ZZ>;" und zum Schluss "MY;E;".
+// eine Zeile "MY;I=<Index>;D=<4 Eintraege hex: TTTTTTTT GGGG SS MM RR ZZ NNNN>;" und zum Schluss "MY;E;".
 // Waehrend der Ausgabe wird nicht aufgezeichnet; der Empfang laeuft normal weiter.
 #define RING_N 400
 #define RING_HB_US 250000UL
 #define RING_ZEILE 4
-struct RingEintrag { uint32_t t; uint16_t g; uint8_t s; uint8_t m; uint8_t r; uint8_t z; };
+struct RingEintrag { uint32_t t; uint16_t g; uint8_t s; uint8_t m; uint8_t r; uint8_t z; uint16_t n; };
 static RingEintrag ring[RING_N];
 static uint16_t ringPos = 0;        // naechster Schreibplatz
 static uint16_t ringAnz = 0;        // gueltige Eintraege
 static uint32_t ringT = 0;          // laufende Zeit in us
-static uint32_t ringLetzt = 0;      // Zeit des letzten Eintrags
-static uint32_t ringMaxGap = 0;     // laengste Pause seit dem letzten Eintrag
+static uint16_t ringSchl = 0xFFFF;  // Merkmale des laufenden Eintrags (0xFFFF = keiner)
 static bool     ringAus = false;    // true: eingefroren (Ausgabe laeuft)
-static int16_t  ringAusIdx = -1;    // naechster auszugebender Eintrag (relativ zum aeltesten), -1 = keine Ausgabe
+static int16_t  ringAusIdx = -1;    // naechster auszugebender Eintrag (relativ zum aeltesten)
 
 void mbus_ring_ausgabe_start() {    // Befehl "Y"
     ringAus = true;
@@ -188,8 +189,7 @@ static void mbus_ring_schritt(uint32_t gapUs) {
             MSG_PRINTLN(F("MY;E;"));
             ringAus = false;
             ringAusIdx = -1;
-            ringMaxGap = 0;
-            ringLetzt = ringT;
+            ringSchl = 0xFFFF;   // nach der Ausgabe neuen Eintrag beginnen
             return;
         }
         uint16_t erster = (ringPos + RING_N - ringAnz) % RING_N;
@@ -200,25 +200,34 @@ static void mbus_ring_schritt(uint32_t gapUs) {
             const RingEintrag &e = ring[(erster + ringAusIdx) % RING_N];
             mbus_ring_hex(e.t, 4); mbus_ring_hex(e.g, 2);
             cc1101::printHex2(e.s); cc1101::printHex2(e.m); cc1101::printHex2(e.r); cc1101::printHex2(e.z);
+            mbus_ring_hex(e.n, 2);
             if (k < RING_ZEILE - 1) MSG_PRINT(F(" "));
         }
         MSG_PRINTLN(F(";"));
         return;
     }
-    if (gapUs > ringMaxGap) ringMaxGap = gapUs;
     uint8_t s = cc1101::readReg(CC1101_PKTSTATUS_REG, CC1101_STATUS);
     uint8_t r = cc1101::getRSSI();
     uint8_t m = cc1101::getMARCSTATE();
-    bool los = RXinfo.state != 1 || m != MARCSTATE_RX || (s & 0x68) || (int8_t)r > -36;   // -36 roh = -92 dBm
-    if (!los && (uint32_t)(ringT - ringLetzt) < RING_HB_US) return;
+    int8_t ri = (int8_t)r;
+    uint8_t stufe = ri > -36 ? (uint8_t)((ri + 36) / 8 + 1) : 0;   // -36 roh = -92 dBm, 8 roh = 4 dB
+    uint16_t schl = ((uint16_t)(RXinfo.state & 3) << 14) | ((uint16_t)(m & 0x1F) << 9) | ((uint16_t)(s & 0x0C) << 5) | (stufe & 0x1F);
+    if (ringSchl != 0xFFFF && ringAnz) {
+        RingEintrag &a = ring[(ringPos + RING_N - 1) % RING_N];
+        if (schl == ringSchl && (uint32_t)(ringT - a.t) < RING_HB_US) {   // gleiches Bild: laufenden Eintrag fortschreiben
+            if (gapUs > a.g) a.g = gapUs > 0xFFFF ? 0xFFFF : (uint16_t)gapUs;
+            if (ri > (int8_t)a.r) a.r = r;
+            if (a.n < 0xFFFF) a.n++;
+            return;
+        }
+    }
     RingEintrag &e = ring[ringPos];
     e.t = ringT;
-    e.g = ringMaxGap > 0xFFFF ? 0xFFFF : (uint16_t)ringMaxGap;
-    e.s = s; e.m = m; e.r = r; e.z = RXinfo.state;
+    e.g = gapUs > 0xFFFF ? 0xFFFF : (uint16_t)gapUs;
+    e.s = s; e.m = m; e.r = r; e.z = RXinfo.state; e.n = 1;
     ringPos = (ringPos + 1) % RING_N;
     if (ringAnz < RING_N) ringAnz++;
-    ringLetzt = ringT;
-    ringMaxGap = 0;
+    ringSchl = schl;
 }
 
 static uint32_t mbus_jetzt() {
