@@ -315,6 +315,7 @@ void cmd_send();
 void cmd_uptime();
 void cmd_test();
 void cmd_maxfunc();
+void cmd_mbusRing();
 void cmd_boot();
 void cmd_Version();
 void cmd_writeEEPROM();
@@ -364,10 +365,10 @@ void setHasCC1101(uint8_t val);
 //--------------------------------------------------------------------------------
 
 //typedef void (* GenericFP)(int); //function pointer prototype to a function which takes an 'int' an returns 'void'
-#define cmdAnz 25
-const char cmd0[] =  {'?', '?', 'b', 'C', 'C', 'C', 'C', 'C', 'C', 'C', 'e', 'e', 'P', 'r', 'R', 'S', 't', 'T', 'V', 'W', 'x', 'X', 'X','Z','B'};
-const char cmd1[] =  {'S', ' ', ' ', 'E', 'D', 'G', 'R', 'S', 'W', ' ', 'C', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', 'E', 'Q',' ',' '};
-const bool cmdCC[] = {  0,   0,   0,   0,   0,   0,  1,   0,   1,   1,   0,   1,   0,   0,   0,   0,   0,   0,   0,   0,   1,   0,   0,  1,  0 };
+#define cmdAnz 26
+const char cmd0[] =  {'?', '?', 'b', 'C', 'C', 'C', 'C', 'C', 'C', 'C', 'e', 'e', 'P', 'r', 'R', 'S', 't', 'T', 'V', 'W', 'x', 'X', 'X','Z','B','Y'};
+const char cmd1[] =  {'S', ' ', ' ', 'E', 'D', 'G', 'R', 'S', 'W', ' ', 'C', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', 'E', 'Q',' ',' ',' '};
+const bool cmdCC[] = {  0,   0,   0,   0,   0,   0,  1,   0,   1,   1,   0,   1,   0,   0,   0,   0,   0,   0,   0,   0,   1,   0,   0,  1,  0,  1 };
 void (*cmdFP[])(void) = {
 		cmd_help_S, // ?S
 		cmd_help,	// ?
@@ -393,7 +394,8 @@ void (*cmdFP[])(void) = {
 		changeReceiver,	// XE
 		changeReceiver,	// XQ
 		cmd_maxfunc,    // Z
-		cmd_boot        // BR / BS
+		cmd_boot,       // BR / BS
+		cmd_mbusRing    // Y  wM-Bus-Diagnose: Ringpuffer ausgeben
 		};
 
 #define CSetAnz 14	// Anzahl der Konfig Variablen
@@ -2644,6 +2646,11 @@ void cmd_boot()
 }
 
 //--------------------------------------------------------------------------------
+void cmd_mbusRing()   // Y: Ringpuffer der wM-Bus-Diagnose einfrieren und ausgeben (siehe mbus.h)
+{
+	mbus_ring_ausgabe_start();
+}
+
 void cmd_maxfunc()
 {
     uint8_t c;
