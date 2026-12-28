@@ -150,7 +150,9 @@ static uint16_t trSchwach = 0;      // Grund-8-Faelle mit Pegel <= -85 dBm seit 
 // Aufeinanderfolgende Aufrufe mit gleichem Bild werden zu einem Eintrag zusammengefasst. Neuer Eintrag, sobald sich
 // RXinfo.state, MARCSTATE, PKTSTATUS Bit3 (Sync gefunden) / Bit2 (GDO2) oder die Pegelstufe aendert
 // (Stufe 0 bis -92 dBm, darueber je 4 dB eine Stufe; Stufenwechsel erst 2 dB jenseits der Grenze, damit Pendeln um
-// eine Grenze keine neuen Eintraege erzeugt, 27.12.), sonst als Lebenszeichen alle 250 ms.
+// eine Grenze keine neuen Eintraege erzeugt, 27.12.; ab 28.12. Wechsel auf die hoechste Stufe, deren Grenze um 2 dB
+// ueberschritten ist - vorher blieb ein starkes Signal knapp ueber einer Grenze ganz ohne Stufenwechsel),
+// sonst als Lebenszeichen alle 250 ms.
 // (PKTSTATUS CS ist schon bei Rauschen von etwa -100 dBm fast immer gesetzt, gemessen 24.12.: taugt nicht als Merkmal.)
 // Je Eintrag: T Zeit in us beim ersten Aufruf (laufend aufsummiert, laeuft nach ~71 min ueber), G laengste Pause
 // zwischen zwei Aufrufen in us (max. 65535), S PKTSTATUS, M MARCSTATE, R hoechster RSSI-Rohwert, Z RXinfo.state,
@@ -158,9 +160,14 @@ static uint16_t trSchwach = 0;      // Grund-8-Faelle mit Pegel <= -85 dBm seit 
 // Befehl "Y": Puffer einfrieren und ausgeben. Antwort "MY;T=<jetzt us>;N=<Eintraege>;", danach je mbus_task-Aufruf
 // eine Zeile "MY;I=<Index>;D=<4 Eintraege hex: TTTTTTTT GGGG SS MM RR ZZ NNNN FF>;" und zum Schluss "MY;E;".
 // Waehrend der Ausgabe wird nicht aufgezeichnet; der Empfang laeuft normal weiter.
+// Ab 28.12.: hoechstens eine Zeile alle RING_ZEILE_US (Dauerausgabe mit 115200 Baud verlor in der ESP8266-Bridge
+// einzelne Bytes, gemessen 27./28.12.). Nicht-USB-Varianten haengen an MN-Zeilen und an "MY;E;" eine Zeile mit
+// Leerzeichen an (mbus_fuell), weil die ESP8266-Bridge die letzten Bytes sonst bis zur naechsten Ausgabe zurueckhaelt
+// (gemessen 27.12.: bis 10,7 s; Telegramme bis 4,6 s verspaetet).
 #define RING_N 400
 #define RING_HB_US 250000UL
 #define RING_ZEILE 4
+#define RING_ZEILE_US 30000UL
 struct __attribute__((packed)) RingEintrag { uint32_t t; uint16_t g; uint8_t s; uint8_t m; uint8_t r; uint8_t z; uint16_t n; uint8_t f; };
 static RingEintrag ring[RING_N];
 static uint16_t ringPos = 0;        // naechster Schreibplatz
@@ -170,10 +177,19 @@ static uint16_t ringSchl = 0xFFFF;  // Merkmale des laufenden Eintrags (0xFFFF =
 static uint8_t  ringStufe = 0;      // aktuelle Pegelstufe (mit Hysterese)
 static bool     ringAus = false;    // true: eingefroren (Ausgabe laeuft)
 static int16_t  ringAusIdx = -1;    // naechster auszugebender Eintrag (relativ zum aeltesten)
+static uint32_t ringAusLetzt = 0;   // Zeit der letzten ausgegebenen Zeile (Drosselung)
+
+static void mbus_fuell() {          // Fuellzeile, damit die ESP8266-Bridge die vorige Zeile sofort weitergibt
+#ifndef USBCON
+    MSG_PRINT(F("                                                                "));
+    MSG_PRINT("\n");
+#endif
+}
 
 void mbus_ring_ausgabe_start() {    // Befehl "Y"
     ringAus = true;
     ringAusIdx = 0;
+    ringAusLetzt = ringT;
     MSG_PRINT(F("MY;T="));
     MSG_PRINT(ringT);
     MSG_PRINT(F(";N="));
@@ -186,9 +202,12 @@ static void mbus_ring_hex(uint32_t v, uint8_t bytes) {
 }
 
 static void mbus_ring_schritt(uint32_t gapUs) {
-    if (ringAus) {   // eine Zeile je Aufruf ausgeben
+    if (ringAus) {   // eine Zeile je Aufruf ausgeben, hoechstens alle RING_ZEILE_US
+        if ((uint32_t)(ringT - ringAusLetzt) < RING_ZEILE_US) return;
+        ringAusLetzt = ringT;
         if (ringAusIdx >= (int16_t)ringAnz) {
             MSG_PRINTLN(F("MY;E;"));
+            mbus_fuell();
             ringAus = false;
             ringAusIdx = -1;
             ringSchl = 0xFFFF;   // nach der Ausgabe neuen Eintrag beginnen
@@ -215,8 +234,10 @@ static void mbus_ring_schritt(uint32_t gapUs) {
     int8_t ri = (int8_t)r;
     uint8_t roh = ri > -36 ? (uint8_t)((ri + 36) / 8 + 1) : 0;   // -36 roh = -92 dBm, 8 roh = 4 dB
     // Hysterese 2 dB (4 roh): Stufe k >= 1 beginnt bei roh > -36 + 8 * (k - 1)
-    if (roh > ringStufe) {
-        if ((int16_t)ri >= -35 + 8 * ((int16_t)roh - 1) + 4) ringStufe = roh;
+    if (roh > ringStufe) {   // hoechste Stufe nehmen, deren Untergrenze um 2 dB ueberschritten ist
+        uint8_t k = roh;
+        while (k > ringStufe && (int16_t)ri < -35 + 8 * ((int16_t)k - 1) + 4) k--;
+        ringStufe = k;
     } else if (roh < ringStufe) {
         if ((int16_t)ri <= -36 + 8 * ((int16_t)ringStufe - 1) - 4) ringStufe = roh;
     }
@@ -724,6 +745,7 @@ void mbus_task(uint16_t Boffs_ccN) {
             MSG_PRINT(F(";"));
             MSG_PRINT(MSG_END);
             MSG_PRINT("\n");
+            mbus_fuell();
         } else {
             mbus_report_error(4, rxStatus);
         }
